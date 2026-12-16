@@ -173,6 +173,7 @@ All configuration is environment variables, read once at import time.
 | `ARGOCD_URL` | `https://argocd.antonio-code.duckdns.org` | Link printed in every alert |
 | `DEDUP_TTL_SECONDS` | `120` | How long a repeated event stays suppressed |
 | `MAX_BODY_BYTES` | `10485760` | Largest `POST /audit` body accepted (10 MiB); above it the service answers `413` |
+| `REQUEST_TIMEOUT_SECONDS` | `15` | Socket read timeout; a client that stalls mid-request is disconnected after it |
 | `PORT` | `8080` | Listen port |
 | `LOG_LEVEL` | `INFO` | Standard `logging` level name |
 

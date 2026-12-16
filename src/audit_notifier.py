@@ -23,6 +23,8 @@ ARGOCD_URL = os.environ.get("ARGOCD_URL", "https://argocd.antonio-code.duckdns.o
 DEDUP_TTL = int(os.environ.get("DEDUP_TTL_SECONDS", "120"))
 # The apiserver batches events (400 by default); 10 MiB is far above that and stops memory abuse.
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(10 * 1024 * 1024)))
+# Socket read timeout: a client that stalls mid-request must not pin a handler thread forever.
+REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "15"))
 
 INTERACTIVE_SUBRESOURCES = {
     "exec": ("HIGH", "Shell direto no container"),
@@ -207,6 +209,10 @@ def send_telegram(text: str) -> bool:
 
 
 class AuditHandler(BaseHTTPRequestHandler):
+    def setup(self) -> None:
+        self.timeout = REQUEST_TIMEOUT
+        super().setup()
+
     def log_message(self, fmt: str, *args) -> None:
         LOG.debug(fmt, *args)
 
