@@ -2,6 +2,7 @@ import http.client
 import importlib.util
 import json
 import pathlib
+import socket
 import threading
 import unittest
 from unittest.mock import patch
@@ -84,6 +85,13 @@ class WebhookTests(unittest.TestCase):
         conn.endheaders()
         self.assertEqual(conn.getresponse().status, 400)
         conn.close()
+
+    def test_stalled_body_is_dropped_instead_of_holding_a_thread(self) -> None:
+        # A client announcing more bytes than it sends must not pin a handler thread forever
+        with patch.object(audit_notifier, "REQUEST_TIMEOUT", 0.3, create=True):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
+                sock.sendall(b"POST /audit HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+                self.assertEqual(sock.recv(1), b"")
 
 
 if __name__ == "__main__":
