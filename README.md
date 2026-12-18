@@ -8,7 +8,7 @@ Kubernetes audit webhook that turns risky cluster actions into deduplicated Tele
 
 `kubectl exec` into a pod, a RoleBinding edit, a Secret read in `kube-system` — all of it lands in the audit log and nobody reads it. This service subscribes to that stream through the native [audit webhook](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/) backend, classifies each event by severity, throws away the noise and the repeats, and pushes what is left to a Telegram chat.
 
-It is one Python file (189 lines), with no runtime dependencies beyond the standard library, a 12-line Dockerfile and four CI workflows.
+It is one Python file, with no runtime dependencies beyond the standard library, a 12-line Dockerfile and four CI workflows.
 
 ## What it does
 
@@ -37,7 +37,7 @@ Two filters run before anything is sent.
 
 **Ignored identities.** The service drops events from `system:apiserver`, `system:kube-scheduler`, `system:kube-controller-manager`, `system:anonymous`, and from any username starting with `system:serviceaccount:` or `system:node:`. Its own workflows and controllers will not page you.
 
-**Deduplication.** The key is an MD5 of `username:verb:resource/subresource:namespace:name`, so the same person repeating the same action on the same object collapses into one alert. A key is remembered for `DEDUP_TTL_SECONDS` (default `120`), and entries older than twice the TTL are pruned on every check.
+**Deduplication.** The key is an MD5 of `username:verb:resource/subresource:namespace:name`, so the same person repeating the same action on the same object collapses into one alert. A key is remembered for `DEDUP_TTL_SECONDS` (default `120`), and entries older than twice the TTL are pruned on every check. A failed Telegram send releases its claim, so the next identical event can alert again instead of being suppressed.
 
 Two consequences worth knowing up front: the cache lives in process memory, so a restart forgets everything, and two replicas deduplicate independently — each one will send its own alert.
 
@@ -140,7 +140,7 @@ Response:
 | `413` | `Content-Length` above `MAX_BODY_BYTES` (`{"error": "payload too large"}`) |
 | `404` | any other path (`{"error": "not found"}`) |
 
-A malformed event inside `items` is logged and skipped; it does not fail the batch. Telegram failures are logged as well and do **not** change the `200` — a failed send is not retried.
+A malformed event inside `items` is logged and skipped; it does not fail the batch. Telegram failures are logged as well and do **not** change the `200`; the send is not retried internally, but its dedup claim is released so a later identical event can alert again.
 
 ## Example alert
 
@@ -211,9 +211,11 @@ Practical notes for the deployment: the `server` above is plain HTTP, so keep th
 python -m unittest discover -s tests
 ```
 
-`tests/test_audit_notifier.py` imports the module by path (no packaging step) and covers the pieces that are easy to get wrong: service accounts are ignored, `exec` classifies as HIGH, `pods/status` in a sensitive namespace is treated as noise, a plain pod `delete` in `kube-system` still alerts, and the same event twice produces exactly one `send_telegram` call.
+`tests/test_audit_notifier.py` imports the module by path (no packaging step) and covers classification, ignored identities, timestamp formatting, dedup pruning, failed-delivery retry, and the claim race when a failed send overlaps a newer identical event.
 
-`build.yml` runs that same command before building the image, so a push that breaks classification fails before anything is published to GHCR.
+`tests/test_http.py` starts the real `ThreadingHTTPServer` on an ephemeral port and covers `/health` staying responsive while a batch waits on Telegram, invalid and oversized bodies, bad `Content-Length`, and stalled-client timeouts.
+
+`build.yml` runs `python -m unittest discover -s tests` before building the image, so a push that breaks classification fails before anything is published to GHCR. `validate.yml` also runs on PRs through the shared validator, but without `pyproject.toml` or `requirements.txt` that workflow skips Python tests; the unittest suite gates pushes in `build.yml`.
 
 ## CI and workflows
 
@@ -237,7 +239,7 @@ Dockerfile               # python:3.12-alpine, non-root, no dependencies
 
 - **No dependencies.** `http.server`, `urllib.request`, `hashlib`, `json`, `logging`. That is the whole stack. No `requirements.txt`, no virtualenv, no supply chain to audit.
 - **One file.** Classification tables are module-level dicts; adding a resource means adding a line to `SENSITIVE_WRITE_RESOURCES`.
-- **Single-threaded by design.** `HTTPServer`, not `ThreadingHTTPServer`: one audit batch is handled at a time, and each alert blocks on a Telegram call with a 10 s timeout.
+- **Threaded HTTP server.** `ThreadingHTTPServer` with daemon threads: `/health` and concurrent batches are not blocked by a slow Telegram call, and every socket has a `REQUEST_TIMEOUT_SECONDS` read timeout so a stalled client cannot pin a handler thread. Events inside one batch are still processed sequentially.
 
 ## Screenshots
 
@@ -259,7 +261,7 @@ Dockerfile               # python:3.12-alpine, non-root, no dependencies
 
 ## Limitations
 
-- **The request blocks on Telegram.** With a batch of several alerts and a slow bot API, the webhook response can take seconds. The API server's webhook timeout and `failurePolicy` decide what happens then — audit events may be dropped, and this service does not notice or retry.
+- **Each request waits on Telegram.** Within a batch events are processed one at a time, and each alert blocks on a Telegram call with a 10 s timeout, so a batch of several alerts can take seconds to answer. The API server's webhook timeout and `failurePolicy` decide what happens then — audit events may be dropped, and this service does not notice or retry.
 - **No queue, no persistence.** Restart it and in-flight alerts and the dedup cache are gone. Nothing is written to disk; there is no history beyond what Telegram keeps.
 - **Dedup is per process and per key.** Same user running `exec` on two different pods is two alerts (the pod name is part of the key), which is intentional. The same user reconnecting to the same pod within the TTL is one alert, which may hide a second session.
 - **Classification is a fixed allowlist.** Resources outside the tables are only caught by the sensitive-namespace catch-all, and an `exec` in a non-sensitive namespace is still HIGH — the rules do not consider namespace for interactive access.
