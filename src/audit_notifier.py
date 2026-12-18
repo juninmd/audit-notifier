@@ -69,7 +69,8 @@ def ignore_user(user: dict) -> bool:
     )
 
 
-def is_duplicate(key: str) -> bool:
+def _claim_key(key: str) -> float | None:
+    """Returns the claim timestamp for a new key, or None when already claimed."""
     now = time.monotonic()
     with _dedup_lock:
         # Insertion order matches timestamp order (monotonic clock, re-insert on write),
@@ -81,11 +82,15 @@ def is_duplicate(key: str) -> bool:
             del _dedup[oldest]
 
         if key in _dedup and now - _dedup[key] < DEDUP_TTL:
-            return True
+            return None
 
         _dedup.pop(key, None)
         _dedup[key] = now
-        return False
+        return now
+
+
+def is_duplicate(key: str) -> bool:
+    return _claim_key(key) is None
 
 
 def fmt_ts(value: object) -> str:
@@ -158,7 +163,8 @@ def process_event(event: dict) -> bool:
         f"{username}:{verb}:{resource_full}:{namespace}:{name}".encode()
     ).hexdigest()
 
-    if is_duplicate(key):
+    claimed_at = _claim_key(key)
+    if claimed_at is None:
         return False
 
     source_ip = source_ips[0] if source_ips else "desconhecido"
@@ -175,9 +181,11 @@ def process_event(event: dict) -> bool:
         f"ArgoCD: {ARGOCD_URL}"
     )
     if not send_telegram(text):
-        # Not delivered: forget the key so the next identical event can alert again
+        # Not delivered: forget our claim so the next identical event can alert again,
+        # unless a newer identical event already replaced it past the TTL.
         with _dedup_lock:
-            _dedup.pop(key, None)
+            if _dedup.get(key) == claimed_at:
+                del _dedup[key]
         return False
     return True
 

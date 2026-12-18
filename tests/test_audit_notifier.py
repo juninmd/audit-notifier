@@ -61,6 +61,32 @@ class AuditNotifierTests(unittest.TestCase):
             self.assertTrue(audit_notifier.process_event(event))  # retried, not deduplicated
         self.assertEqual(send.call_count, 2)
 
+    def test_failed_delivery_does_not_drop_a_newer_claim_for_the_same_key(self) -> None:
+        event = {
+            "stage": "RequestReceived",
+            "verb": "create",
+            "user": {"username": "junin"},
+            "objectRef": {"resource": "pods", "subresource": "exec", "namespace": "apps"},
+        }
+        clock = [1000.0]
+        calls: list[float] = []
+
+        def send(_text: str) -> bool:
+            calls.append(clock[0])
+            if len(calls) == 1:
+                clock[0] += audit_notifier.DEDUP_TTL * 2 + 5
+                self.assertTrue(audit_notifier.process_event(event))
+                return False  # first delivery fails after the newer one succeeded
+            return True
+
+        with patch.object(audit_notifier.time, "monotonic", side_effect=lambda: clock[0]), patch.object(
+            audit_notifier, "send_telegram", side_effect=send
+        ):
+            self.assertFalse(audit_notifier.process_event(event))
+            clock[0] += 1
+            self.assertFalse(audit_notifier.process_event(event))  # newer alert still deduped
+        self.assertEqual(len(calls), 2)
+
     def test_dedup_prunes_expired_keys_and_keeps_fresh_ones(self) -> None:
         ttl = audit_notifier.DEDUP_TTL
         with patch.object(audit_notifier.time, "monotonic", side_effect=[0.0, 1.0, ttl * 2 + 0.5, ttl * 2 + 0.6]):
