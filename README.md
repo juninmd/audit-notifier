@@ -8,7 +8,7 @@ Kubernetes audit webhook that turns risky cluster actions into deduplicated Tele
 
 `kubectl exec` into a pod, a RoleBinding edit, a Secret read in `kube-system` — all of it lands in the audit log and nobody reads it. This service subscribes to that stream through the native [audit webhook](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/) backend, classifies each event by severity, throws away the noise and the repeats, and pushes what is left to a Telegram chat.
 
-It is one Python file, with no runtime dependencies beyond the standard library, a 12-line Dockerfile and four CI workflows.
+It is one Python file, with no runtime dependencies beyond the standard library, a 12-line Dockerfile and six CI workflows.
 
 ## What it does
 
@@ -224,7 +224,9 @@ python -m unittest discover -s tests
 | `build.yml` | push to `main`/`master`, manual | `python -m unittest discover -s tests`, then build and push `ghcr.io/juninmd/audit-notifier` (`latest` + SHA) |
 | `docker.yml` | push to `main`, manual | Reusable `reusable-docker-build.yml` from `juninmd/base-actions` |
 | `validate.yml` | PR and push to `main` | Reusable `reusable-validate.yml` from `juninmd/base-actions` |
-| `security.yml` | push to `main`, weekly, manual | Reusable `reusable-security-scan.yml` from `juninmd/base-actions` |
+| `security.yml` | PR, push to `main`, manual | Reusable `reusable-security-scan.yml` from `juninmd/base-actions` |
+| `sast.yml` | PR, push to `main`, manual | Reusable `reusable-sast.yml` from `juninmd/base-actions` |
+| `comments-scan.yml` | issue/PR comments and reviews, manual | Reusable `reusable-comments-scan.yml` from `juninmd/base-actions` |
 
 Both `build.yml` and `docker.yml` publish to the same image name on a push to `main`, from two separate builds. `build.yml` writes `latest` and the commit SHA itself; the tags written by the reusable workflow in `docker.yml` are defined in `juninmd/base-actions`, not here.
 
@@ -234,7 +236,7 @@ Both `build.yml` and `docker.yml` publish to the same image name on a push to `m
 src/audit_notifier.py    # HTTP server, classifier, dedup, Telegram client
 tests/                   # unittest suite, imports the module by path
 Dockerfile               # python:3.12-alpine, non-root, no dependencies
-.github/workflows/       # build (test + GHCR), docker, validate, security
+.github/workflows/       # build (test + GHCR), docker, validate, security, sast, comments-scan
 ```
 
 - **No dependencies.** `http.server`, `urllib.request`, `hashlib`, `json`, `logging`. That is the whole stack. No `requirements.txt`, no virtualenv, no supply chain to audit.
