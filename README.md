@@ -46,7 +46,7 @@ Two consequences worth knowing up front: the cache lives in process memory, so a
 The webhook can deliver the same audit event at several stages. The handler keeps:
 
 - interactive subresources (`exec`, `attach`, `portforward`, `proxy`) only at `RequestReceived` — the alert fires when the shell opens, not when it closes;
-- everything else only at `ResponseComplete` — so failed or forbidden attempts do not spam the chat.
+- everything else only at `ResponseComplete`, and only when `responseStatus.code` is below 400 — so failed or forbidden attempts do not spam the chat, and an alert that says "ClusterRole modificado" means it really was.
 
 Events arriving at any other stage are dropped silently.
 
@@ -211,7 +211,7 @@ Practical notes for the deployment: the `server` above is plain HTTP, so keep th
 python -m unittest discover -s tests
 ```
 
-`tests/test_audit_notifier.py` imports the module by path (no packaging step) and covers classification, ignored identities, timestamp formatting, dedup pruning, failed-delivery retry, and the claim race when a failed send overlaps a newer identical event.
+`tests/test_audit_notifier.py` imports the module by path (no packaging step) and covers classification, ignored identities, rejected requests (403/404/409), timestamp formatting, dedup pruning, failed-delivery retry, and the claim race when a failed send overlaps a newer identical event.
 
 `tests/test_http.py` starts the real `ThreadingHTTPServer` on an ephemeral port and covers `/health` staying responsive while a batch waits on Telegram, invalid and oversized bodies, bad `Content-Length`, and stalled-client timeouts.
 

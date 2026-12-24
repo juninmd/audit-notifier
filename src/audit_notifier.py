@@ -133,6 +133,13 @@ def classify(event: dict) -> tuple[str, str] | None:
     return None
 
 
+def was_rejected(event: dict) -> bool:
+    """True when the apiserver answered with an error: the action did not happen."""
+    status = event.get("responseStatus")
+    code = status.get("code") if isinstance(status, dict) else None
+    return isinstance(code, int) and code >= 400
+
+
 def process_event(event: dict) -> bool:
     obj = event.get("objectRef", {})
     subresource = obj.get("subresource", "")
@@ -141,7 +148,8 @@ def process_event(event: dict) -> bool:
     if subresource in INTERACTIVE_SUBRESOURCES:
         if stage != "RequestReceived":
             return False
-    elif stage != "ResponseComplete":
+    elif stage != "ResponseComplete" or was_rejected(event):
+        # ResponseComplete also fires for 403/404/409: "ClusterRole modificado" would be false
         return False
 
     if ignore_user(event.get("user", {})):
