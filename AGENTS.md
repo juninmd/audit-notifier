@@ -30,7 +30,7 @@ audit-notifier: a Kubernetes audit webhook that turns risky cluster actions into
 ## Gotchas
 
 - Secrets come from the environment: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`. Never print or log them.
-- Other variables: `GRAFANA_URL`, `ARGOCD_URL`, `DEDUP_TTL_SECONDS` (default 120), `MAX_BODY_BYTES`, `REQUEST_TIMEOUT_SECONDS` (default 15), `LOG_LEVEL`, `PORT` (default 8080).
+- Other variables: `GRAFANA_URL`, `ARGOCD_URL`, `SENSITIVE_NAMESPACES` (comma-separated), `DEDUP_TTL_SECONDS` (default 120), `MAX_BODY_BYTES`, `REQUEST_TIMEOUT_SECONDS` (default 15), `LOG_LEVEL`, `PORT` (default 8080).
 - The service ignores events from system identities (`system:apiserver`, `system:kube-*`, `system:serviceaccount:*`, `system:node:*`). Changing that list changes what pages people.
 - Do not commit `.env`.
 

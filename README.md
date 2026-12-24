@@ -21,13 +21,18 @@ It is one Python file, with no runtime dependencies beyond the standard library,
 | `clusterrolebindings` write | HIGH | ClusterRoleBinding modificado |
 | `clusterroles` write | HIGH | ClusterRole modificado |
 | `nodes` write | HIGH | Node modificado diretamente |
+| `pods/ephemeralcontainers` write (`kubectl debug`) | HIGH | Container de debug injetado no pod |
+| `serviceaccounts/token` write (`kubectl create token`) | HIGH | Token de ServiceAccount emitido |
+| `certificatesigningrequests` write | HIGH | CSR modificado |
+| `mutating`/`validatingwebhookconfigurations` write | HIGH | Webhook de admissao modificado |
 | `rolebindings` / `roles` write | MEDIUM | RoleBinding / Role modificado |
 | `serviceaccounts` write | MEDIUM | ServiceAccount modificado |
 | `networkpolicies` write | MEDIUM | NetworkPolicy modificada |
-| `secrets` or `configmaps` read | HIGH | `<resource>` lido em namespace sensivel |
+| `secrets` or `configmaps` read in a sensitive namespace | HIGH | `<resource>` lido em namespace sensivel |
+| `secrets` or `configmaps` read across the cluster (`-A`) | HIGH | `<resource>` lido em todos os namespaces |
 | any other write in a sensitive namespace | MEDIUM | Escrita em namespace sensivel: `<resource>` |
 
-"Write" means `create`, `update`, `patch`, `delete` or `deletecollection`; "read" means `get`, `list` or `watch`. Sensitive namespaces are `kube-system`, `monitoring`, `argocd` and `databases`. The last rule is a catch-all and deliberately skips the noisy resources `events`, `pods/status`, `endpoints` and `endpointslices`.
+"Write" means `create`, `update`, `patch`, `delete` or `deletecollection`; "read" means `get`, `list` or `watch`. Sensitive namespaces come from `SENSITIVE_NAMESPACES` (default `kube-system`, `monitoring`, `argocd` and `databases`). The last rule is a catch-all and deliberately skips the noisy resources `events`, `pods/status`, `endpoints` and `endpointslices`.
 
 The classification order matters: interactive subresources win over everything, then sensitive writes, then reads of Secrets/ConfigMaps, then the catch-all. A first match returns, so one event produces at most one alert.
 
@@ -171,6 +176,7 @@ All configuration is environment variables, read once at import time.
 | `TELEGRAM_CHAT_ID` | empty | Target chat/channel id |
 | `GRAFANA_URL` | `https://grafana.antonio-code.duckdns.org` | Link printed in every alert |
 | `ARGOCD_URL` | `https://argocd.antonio-code.duckdns.org` | Link printed in every alert |
+| `SENSITIVE_NAMESPACES` | `kube-system,monitoring,argocd,databases` | Comma-separated namespaces where reads of Secrets/ConfigMaps and any write alert |
 | `DEDUP_TTL_SECONDS` | `120` | How long a repeated event stays suppressed |
 | `MAX_BODY_BYTES` | `10485760` | Largest `POST /audit` body accepted (10 MiB); above it the service answers `413` |
 | `REQUEST_TIMEOUT_SECONDS` | `15` | Socket read timeout; a client that stalls mid-request is disconnected after it |
