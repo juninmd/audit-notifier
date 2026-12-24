@@ -143,6 +143,109 @@ class AuditNotifierTests(unittest.TestCase):
             self.assertTrue(audit_notifier.process_event(event))
         self.assertIn("Quando: -", send.call_args.args[0])
 
+    def _exec(self, name: str = "api", user: str = "junin", ip: str = "10.0.4.18") -> dict:
+        return {
+            "stage": "RequestReceived",
+            "verb": "create",
+            "user": {"username": user},
+            "objectRef": {
+                "resource": "pods",
+                "subresource": "exec",
+                "namespace": "apps",
+                "name": name,
+            },
+            "sourceIPs": [ip],
+            "requestReceivedTimestamp": "2026-07-03T00:00:00Z",
+        }
+
+    def _delete_configmap(self, name: str, namespace: str = "kube-system") -> dict:
+        return {
+            "stage": "ResponseComplete",
+            "verb": "delete",
+            "user": {"username": "junin"},
+            "objectRef": {"resource": "configmaps", "namespace": namespace, "name": name},
+            "sourceIPs": ["10.0.4.18"],
+            "requestReceivedTimestamp": "2026-07-03T00:00:01Z",
+        }
+
+    def test_batch_groups_multiple_alerts_into_one_message(self) -> None:
+        events = [self._exec("api"), self._exec("worker")]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 2)
+        send.assert_called_once()
+        text = send.call_args.args[0]
+        self.assertTrue(text.startswith("[HIGH] KUBERNETES AUDIT ALERT - 2 eventos agrupados"))
+        self.assertIn("Resumo: 2 HIGH", text)
+        self.assertIn("2x: api, worker", text)
+
+    def test_batch_mixed_severity_uses_highest_severity_header(self) -> None:
+        events = [self._delete_configmap("c1"), self._exec("api")]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 2)
+        text = send.call_args.args[0]
+        self.assertTrue(text.startswith("[HIGH] KUBERNETES AUDIT ALERT - 2 eventos agrupados"))
+        self.assertIn("Resumo: 1 HIGH, 1 MEDIUM", text)
+        self.assertIn("Escrita em namespace sensivel: configmaps", text)
+        self.assertIn("Shell direto no container", text)
+
+    def test_batch_with_one_alert_keeps_single_alert_format(self) -> None:
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch([self._exec("api")]), 1)
+        text = send.call_args.args[0]
+        self.assertTrue(text.startswith("[HIGH] KUBERNETES AUDIT ALERT\nUsuario: junin"))
+        self.assertNotIn("agrupados", text)
+
+    def test_batch_deduplicates_repeated_events_before_grouping(self) -> None:
+        event = self._exec("api")
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch([event, event]), 1)
+        send.assert_called_once()
+        self.assertNotIn("agrupados", send.call_args.args[0])
+
+    def test_batch_summary_leaves_out_requests_the_apiserver_refused(self) -> None:
+        events = [
+            self._write_event({"code": 403}),
+            self._exec("api"),
+            self._exec("worker"),
+        ]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 2)
+        text = send.call_args.args[0]
+        self.assertIn("2 eventos agrupados", text)
+        self.assertNotIn("ClusterRoleBinding", text)
+
+    def test_batch_failed_delivery_releases_all_claims(self) -> None:
+        events = [self._exec("api"), self._exec("worker")]
+        with patch.object(audit_notifier, "send_telegram", side_effect=[False, True]) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 0)
+            self.assertEqual(audit_notifier.process_batch(events), 2)
+        self.assertEqual(send.call_count, 2)
+
+    def test_batch_message_stays_within_telegram_limit(self) -> None:
+        events = [self._exec("api", user=f"user-{i}-" + "y" * 100) for i in range(150)]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 150)
+        text = send.call_args.args[0]
+        self.assertLessEqual(len(text), audit_notifier.TELEGRAM_MAX_CHARS)
+        self.assertIn("grupos omitidos", text)
+        self.assertTrue(text.endswith(audit_notifier.ARGOCD_URL))
+
+    def test_grouped_summary_caps_names_per_group(self) -> None:
+        events = [self._exec(f"pod-{i}") for i in range(12)]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 12)
+        text = send.call_args.args[0]
+        self.assertIn("12x:", text)
+        self.assertIn("(+4)", text)
+
+    def test_batch_skips_malformed_event_and_keeps_valid_one(self) -> None:
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send, patch.object(
+            audit_notifier.LOG, "exception"
+        ) as log_exception:
+            self.assertEqual(audit_notifier.process_batch([None, self._exec("api")]), 1)
+        send.assert_called_once()
+        log_exception.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
