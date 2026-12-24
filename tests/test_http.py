@@ -50,6 +50,19 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual((status, data["notified"]), (200, 1))
         send.assert_called_once()
 
+    def test_batch_of_events_sends_one_grouped_message(self) -> None:
+        second = {
+            "stage": "RequestReceived",
+            "verb": "create",
+            "user": {"username": "junin"},
+            "objectRef": {"resource": "pods", "subresource": "exec", "namespace": "apps", "name": "worker"},
+        }
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            status, data = self.post(json.dumps({"items": [EXEC_EVENT, second]}).encode())
+        self.assertEqual((status, data["notified"]), (200, 2))
+        send.assert_called_once()
+        self.assertIn("2 eventos agrupados", send.call_args.args[0])
+
     def test_non_object_json_is_a_400_not_a_dropped_connection(self) -> None:
         for body in (b"[]", b"null", b'"x"', b'{"items": 5}'):
             status, _ = self.post(body)
@@ -88,10 +101,11 @@ class WebhookTests(unittest.TestCase):
 
     def test_stalled_body_is_dropped_instead_of_holding_a_thread(self) -> None:
         # A client announcing more bytes than it sends must not pin a handler thread forever
-        with patch.object(audit_notifier, "REQUEST_TIMEOUT", 0.3, create=True):
-            with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
-                sock.sendall(b"POST /audit HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
-                self.assertEqual(sock.recv(1), b"")
+        with patch.object(audit_notifier, "REQUEST_TIMEOUT", 0.3, create=True), socket.create_connection(
+            ("127.0.0.1", self.port), timeout=3
+        ) as sock:
+            sock.sendall(b"POST /audit HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+            self.assertEqual(sock.recv(1), b"")
 
 
 if __name__ == "__main__":

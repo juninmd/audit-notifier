@@ -7,7 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 logging.basicConfig(
@@ -25,6 +25,9 @@ DEDUP_TTL = int(os.environ.get("DEDUP_TTL_SECONDS", "120"))
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(10 * 1024 * 1024)))
 # Socket read timeout: a client that stalls mid-request must not pin a handler thread forever.
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "15"))
+# Telegram rejects messages above 4096 characters; leave room for the grouped footer.
+TELEGRAM_MAX_CHARS = 4096
+GROUP_MAX_NAMES = 8
 
 INTERACTIVE_SUBRESOURCES = {
     "exec": ("HIGH", "Shell direto no container"),
@@ -98,12 +101,12 @@ def fmt_ts(value: object) -> str:
     if not isinstance(value, str) or not value:
         return "-"
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return value
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime("%d/%m %H:%M:%S UTC")
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).strftime("%d/%m %H:%M:%S UTC")
 
 
 def classify(event: dict) -> tuple[str, str] | None:
@@ -133,23 +136,23 @@ def classify(event: dict) -> tuple[str, str] | None:
     return None
 
 
-def process_event(event: dict) -> bool:
+def _event_context(event: dict) -> dict | None:
     obj = event.get("objectRef", {})
     subresource = obj.get("subresource", "")
     stage = event.get("stage", "")
 
     if subresource in INTERACTIVE_SUBRESOURCES:
         if stage != "RequestReceived":
-            return False
+            return None
     elif stage != "ResponseComplete":
-        return False
+        return None
 
     if ignore_user(event.get("user", {})):
-        return False
+        return None
 
     classification = classify(event)
     if classification is None:
-        return False
+        return None
 
     severity, description = classification
     username = event.get("user", {}).get("username", "unknown")
@@ -162,32 +165,155 @@ def process_event(event: dict) -> bool:
     key = hashlib.md5(
         f"{username}:{verb}:{resource_full}:{namespace}:{name}".encode()
     ).hexdigest()
+    source_ip = source_ips[0] if isinstance(source_ips, list) and source_ips else "desconhecido"
+    return {
+        "key": key,
+        "severity": severity,
+        "description": description,
+        "username": username,
+        "verb": verb,
+        "resource_full": resource_full,
+        "namespace": namespace,
+        "name": name,
+        "source_ip": source_ip,
+        "timestamp": event.get("requestReceivedTimestamp", ""),
+    }
 
-    claimed_at = _claim_key(key)
+
+def _claim_event(event: dict) -> dict | None:
+    context = _event_context(event)
+    if context is None:
+        return None
+    claimed_at = _claim_key(context["key"])
     if claimed_at is None:
-        return False
+        return None
+    context["claimed_at"] = claimed_at
+    return context
 
-    source_ip = source_ips[0] if source_ips else "desconhecido"
-    text = (
-        f"[{severity}] KUBERNETES AUDIT ALERT\n"
-        f"Usuario: {username}\n"
-        f"Operacao: {description}\n"
-        f"Acao: {verb} -> {resource_full}\n"
-        f"Namespace: {namespace or 'cluster-wide'}\n"
-        f"Recurso: {name or '-'}\n"
-        f"IP origem: {source_ip}\n"
-        f"Quando: {fmt_ts(event.get('requestReceivedTimestamp', ''))}\n"
+
+def _release_claim(key: str, claimed_at: float) -> None:
+    # Not delivered: forget our claim unless a newer identical event replaced it.
+    with _dedup_lock:
+        if _dedup.get(key) == claimed_at:
+            del _dedup[key]
+
+
+def _render_single(alert: dict) -> str:
+    return (
+        f"[{alert['severity']}] KUBERNETES AUDIT ALERT\n"
+        f"Usuario: {alert['username']}\n"
+        f"Operacao: {alert['description']}\n"
+        f"Acao: {alert['verb']} -> {alert['resource_full']}\n"
+        f"Namespace: {alert['namespace'] or 'cluster-wide'}\n"
+        f"Recurso: {alert['name'] or '-'}\n"
+        f"IP origem: {alert['source_ip']}\n"
+        f"Quando: {fmt_ts(alert['timestamp'])}\n"
         f"Grafana: {GRAFANA_URL}\n"
         f"ArgoCD: {ARGOCD_URL}"
     )
-    if not send_telegram(text):
-        # Not delivered: forget our claim so the next identical event can alert again,
-        # unless a newer identical event already replaced it past the TTL.
-        with _dedup_lock:
-            if _dedup.get(key) == claimed_at:
-                del _dedup[key]
+
+
+def _clip(value: object, limit: int = 80) -> str:
+    text = value if isinstance(value, str) else str(value)
+    return text if len(text) <= limit else f"{text[:limit - 3]}..."
+
+
+def _render_group(alerts: list[dict]) -> str:
+    counts: dict[str, int] = {}
+    for alert in alerts:
+        counts[alert["severity"]] = counts.get(alert["severity"], 0) + 1
+    top = "HIGH" if "HIGH" in counts else alerts[0]["severity"]
+    summary = ", ".join(f"{counts[sev]} {sev}" for sev in sorted(counts, key=lambda s: s != "HIGH"))
+    header = (
+        f"[{top}] KUBERNETES AUDIT ALERT - {len(alerts)} eventos agrupados\n"
+        f"Resumo: {summary}\n"
+    )
+    footer = f"\nGrafana: {GRAFANA_URL}\nArgoCD: {ARGOCD_URL}"
+
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for alert in alerts:
+        group_key = (
+            alert["severity"],
+            _clip(alert["username"], 80),
+            _clip(alert["source_ip"], 45),
+            alert["description"],
+            _clip(alert["verb"], 40),
+            _clip(alert["resource_full"], 80),
+            _clip(alert["namespace"], 80),
+        )
+        groups.setdefault(group_key, []).append(_clip(alert["name"] or "-", 60))
+
+    lines = []
+    for group_key, names in sorted(groups.items(), key=lambda item: item[0][0] != "HIGH"):
+        severity, username, source_ip, description, verb, resource, namespace = group_key
+        unique_names = list(dict.fromkeys(names))
+        shown = ", ".join(unique_names[:GROUP_MAX_NAMES])
+        hidden = len(unique_names) - GROUP_MAX_NAMES
+        if hidden > 0:
+            shown += f" (+{hidden})"
+        line = (
+            f"- [{severity}] {username} ({source_ip}): {description} | "
+            f"{verb} {resource} | {namespace or 'cluster-wide'} | {len(names)}x: {shown}"
+        )
+        lines.append(_clip(line, 400))
+
+    # Keep the header and footer intact; drop whole group lines once the budget is spent.
+    budget = TELEGRAM_MAX_CHARS - len(header) - len(footer) - 80
+    kept: list[str] = []
+    used = 0
+    for index, line in enumerate(lines):
+        if used + len(line) + 1 > budget:
+            kept.append(f"... (+{len(lines) - index} grupos omitidos)")
+            break
+        kept.append(line)
+        used += len(line) + 1
+    return f"{header}\n" + "\n".join(kept) + footer
+
+
+def _deliver(text: str) -> bool:
+    try:
+        return send_telegram(text)
+    except Exception:
+        LOG.exception("failed to send audit alert")
+        return False
+
+
+def process_event(event: dict) -> bool:
+    alert = _claim_event(event)
+    if alert is None:
+        return False
+    if not _deliver(_render_single(alert)):
+        _release_claim(alert["key"], alert["claimed_at"])
         return False
     return True
+
+
+def process_batch(items: list) -> int:
+    alerts = []
+    for item in items:
+        try:
+            alert = _claim_event(item)
+        except Exception:
+            LOG.exception("failed to process audit event")
+            continue
+        if alert is not None:
+            alerts.append(alert)
+    if not alerts:
+        return 0
+
+    try:
+        text = _render_single(alerts[0]) if len(alerts) == 1 else _render_group(alerts)
+    except Exception:
+        LOG.exception("failed to render audit alerts")
+        for alert in alerts:
+            _release_claim(alert["key"], alert["claimed_at"])
+        return 0
+
+    if not _deliver(text):
+        for alert in alerts:
+            _release_claim(alert["key"], alert["claimed_at"])
+        return 0
+    return len(alerts)
 
 
 def send_telegram(text: str) -> bool:
@@ -257,13 +383,7 @@ class AuditHandler(BaseHTTPRequestHandler):
             self.respond(400, {"error": "expected an EventList object with an items list"})
             return
 
-        notified = 0
-        for item in items:
-            try:
-                notified += int(process_event(item))
-            except Exception:
-                LOG.exception("failed to process audit event")
-
+        notified = process_batch(items)
         self.respond(200, {"status": "ok", "items": len(items), "notified": notified})
 
     def respond(self, status: int, payload: dict) -> None:

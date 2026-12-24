@@ -41,6 +41,8 @@ Two filters run before anything is sent.
 
 Two consequences worth knowing up front: the cache lives in process memory, so a restart forgets everything, and two replicas deduplicate independently — each one will send its own alert.
 
+**Batch summary.** The webhook usually delivers several audit events in one `POST /audit`. When that batch produces more than one alert, the service sends a single grouped Telegram message instead of one message per event: the header uses the highest severity, `Resumo` counts each severity, and one line per severity/actor/IP/action/resource/namespace groups the affected object names. A single alert keeps the exact format above. The summary is capped at Telegram's 4096-character limit (whole groups are replaced by an omission marker, keeping the Grafana/ArgoCD links), and if Telegram rejects the grouped message every claim in that batch is released so a later retry can alert again.
+
 ## Stage handling
 
 The webhook can deliver the same audit event at several stages. The handler keeps:
@@ -140,7 +142,7 @@ Response:
 | `413` | `Content-Length` above `MAX_BODY_BYTES` (`{"error": "payload too large"}`) |
 | `404` | any other path (`{"error": "not found"}`) |
 
-A malformed event inside `items` is logged and skipped; it does not fail the batch. Telegram failures are logged as well and do **not** change the `200`; the send is not retried internally, but its dedup claim is released so a later identical event can alert again.
+`notified` counts the individual events accepted into the sent message(s), so a grouped summary of three events answers `"notified": 3` while sending one Telegram request. A malformed event inside `items` is logged and skipped; it does not fail the batch. Telegram failures are logged as well and do **not** change the `200`; the send is not retried internally, but its dedup claim is released (all claims of the batch when a summary fails) so a later identical event can alert again.
 
 ## Example alert
 
