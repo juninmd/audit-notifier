@@ -49,6 +49,33 @@ class AuditNotifierTests(unittest.TestCase):
             self.assertFalse(audit_notifier.process_event(event))
         send.assert_called_once()
 
+    def _write_event(self, response_status: object) -> dict:
+        return {
+            "stage": "ResponseComplete",
+            "verb": "delete",
+            "user": {"username": "junin"},
+            "objectRef": {"resource": "clusterrolebindings", "name": "cluster-admin"},
+            "responseStatus": response_status,
+        }
+
+    def test_rejected_write_is_not_reported_as_done(self) -> None:
+        for code in (403, 404, 409, 500):
+            with self.subTest(code=code), patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+                self.assertFalse(audit_notifier.process_event(self._write_event({"code": code})))
+                send.assert_not_called()
+
+    def test_rejected_write_does_not_silence_the_one_that_succeeds(self) -> None:
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertFalse(audit_notifier.process_event(self._write_event({"code": 409})))
+            self.assertTrue(audit_notifier.process_event(self._write_event({"code": 200})))
+        send.assert_called_once()
+
+    def test_write_without_a_usable_status_still_alerts(self) -> None:
+        for status in (None, {}, {"code": "403"}, "x"):
+            audit_notifier._dedup.clear()
+            with self.subTest(status=status), patch.object(audit_notifier, "send_telegram", return_value=True):
+                self.assertTrue(audit_notifier.process_event(self._write_event(status)))
+
     def test_failed_delivery_does_not_suppress_the_next_identical_event(self) -> None:
         event = {
             "stage": "RequestReceived",
@@ -174,6 +201,18 @@ class AuditNotifierTests(unittest.TestCase):
             self.assertEqual(audit_notifier.process_batch([event, event]), 1)
         send.assert_called_once()
         self.assertNotIn("agrupados", send.call_args.args[0])
+
+    def test_batch_summary_leaves_out_requests_the_apiserver_refused(self) -> None:
+        events = [
+            self._write_event({"code": 403}),
+            self._exec("api"),
+            self._exec("worker"),
+        ]
+        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+            self.assertEqual(audit_notifier.process_batch(events), 2)
+        text = send.call_args.args[0]
+        self.assertIn("2 eventos agrupados", text)
+        self.assertNotIn("ClusterRoleBinding", text)
 
     def test_batch_failed_delivery_releases_all_claims(self) -> None:
         events = [self._exec("api"), self._exec("worker")]
