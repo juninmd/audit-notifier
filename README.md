@@ -1,14 +1,32 @@
 # audit-notifier
 
-<p align="center">
-  <img src="docs/readme/hero.png" alt="Illustrative banner for audit-notifier (mockup with fictitious data)" width="100%">
-</p>
-
 Kubernetes audit webhook that turns risky cluster actions into deduplicated Telegram alerts.
+
+<p align="center">
+  <img src="docs/readme/batch.png" alt="Terminal output of the demo: a batch of five audit events becomes one Telegram message with three HIGH and one MEDIUM alerts" width="820">
+  <br>
+  <sub>Real output of <code>python3 scripts/demo.py batch</code>, with sample events. The controller's own change is ignored.</sub>
+</p>
 
 `kubectl exec` into a pod, a RoleBinding edit, a Secret read in `kube-system` — all of it lands in the audit log and nobody reads it. This service subscribes to that stream through the native [audit webhook](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/) backend, classifies each event by severity, throws away the noise and the repeats, and pushes what is left to a Telegram chat.
 
 It is one Python file, with no runtime dependencies beyond the standard library, a 12-line Dockerfile and six CI workflows.
+
+## Try it in a minute
+
+No cluster, no bot, nothing to install beyond Python 3.12:
+
+```bash
+git clone https://github.com/juninmd/audit-notifier.git
+cd audit-notifier
+python3 scripts/demo.py          # or one scene: single, batch, dedupe
+```
+
+The demo starts the real HTTP server, posts audit events the way the API server does and prints what would go to Telegram.
+
+| One risky action | The same action again |
+|---|---|
+| ![A kubectl exec becomes a HIGH alert with user, pod, source IP and time](docs/readme/single.png) | ![The second identical exec answers notified 0 and sends no message](docs/readme/dedup.png) |
 
 ## What it does
 
@@ -217,6 +235,8 @@ python -m unittest discover -s tests
 
 `tests/test_http.py` starts the real `ThreadingHTTPServer` on an ephemeral port and covers `/health` staying responsive while a batch waits on Telegram, invalid and oversized bodies, bad `Content-Length`, and stalled-client timeouts.
 
+`tests/test_demo.py` runs `scripts/demo.py`, which produces the screenshots above.
+
 `build.yml` runs `python -m unittest discover -s tests` before building the image, so a push that breaks classification fails before anything is published to GHCR. `validate.yml` also runs on PRs through the shared validator, but without `pyproject.toml` or `requirements.txt` that workflow skips Python tests; the unittest suite gates pushes in `build.yml`.
 
 ## CI and workflows
@@ -236,6 +256,7 @@ Both `build.yml` and `docker.yml` publish to the same image name on a push to `m
 
 ```text
 src/audit_notifier.py    # HTTP server, classifier, dedup, Telegram client
+scripts/demo.py          # sample events against the real server, no cluster or bot
 tests/                   # unittest suite, imports the module by path
 Dockerfile               # python:3.12-alpine, non-root, no dependencies
 .github/workflows/       # build (test + GHCR), docker, validate, security, sast, comments-scan
@@ -243,29 +264,11 @@ Dockerfile               # python:3.12-alpine, non-root, no dependencies
 
 - **No dependencies.** `http.server`, `urllib.request`, `hashlib`, `json`, `logging`. That is the whole stack. No `requirements.txt`, no virtualenv, no supply chain to audit.
 - **One file.** Classification tables are module-level dicts; adding a resource means adding a line to `SENSITIVE_WRITE_RESOURCES`.
-- **Threaded HTTP server.** `ThreadingHTTPServer` with daemon threads: `/health` and concurrent batches are not blocked by a slow Telegram call, and every socket has a `REQUEST_TIMEOUT_SECONDS` read timeout so a stalled client cannot pin a handler thread. Events inside one batch are still processed sequentially.
-
-## Screenshots
-
-> [!NOTE]
-> **Illustrative mockups.** The screens below were rendered from HTML with fictitious data (Playwright). They are not captures of a real installation.
-
-<p align="center">
-  <img src="docs/readme/alerts.png" alt="Telegram alerts — illustrative mockup with fictitious data" width="100%">
-  <br>
-  <sub>Telegram alerts — fictitious data.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/readme/dedupe.png" alt="Dedupe and delivery — illustrative mockup with fictitious data" width="100%">
-  <br>
-  <sub>Dedupe and delivery — fictitious data.</sub>
-</p>
-
+- **Threaded HTTP server.** `ThreadingHTTPServer` with daemon threads: `/health` and concurrent batches are not blocked by a slow Telegram call, and every socket has a `REQUEST_TIMEOUT_SECONDS` read timeout so a stalled client cannot pin a handler thread. Events inside one batch are classified in order and leave as a single message.
 
 ## Limitations
 
-- **Each request waits on Telegram.** Within a batch events are processed one at a time, and each alert blocks on a Telegram call with a 10 s timeout, so a batch of several alerts can take seconds to answer. The API server's webhook timeout and `failurePolicy` decide what happens then — audit events may be dropped, and this service does not notice or retry.
+- **Each request waits on Telegram.** A batch sends at most one message, but the answer still waits for that call, which has a 10 s timeout. The API server's webhook timeout and `failurePolicy` decide what happens then — audit events may be dropped, and this service does not notice or retry.
 - **No queue, no persistence.** Restart it and in-flight alerts and the dedup cache are gone. Nothing is written to disk; there is no history beyond what Telegram keeps.
 - **Dedup is per process and per key.** Same user running `exec` on two different pods is two alerts (the pod name is part of the key), which is intentional. The same user reconnecting to the same pod within the TTL is one alert, which may hide a second session.
 - **Classification is a fixed allowlist.** Resources outside the tables are only caught by the sensitive-namespace catch-all, and an `exec` in a non-sensitive namespace is still HIGH — the rules do not consider namespace for interactive access.
