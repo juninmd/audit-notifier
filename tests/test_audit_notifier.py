@@ -35,6 +35,43 @@ class AuditNotifierTests(unittest.TestCase):
         event = {"verb": "watch", "objectRef": {"resource": "secrets", "namespace": "argocd"}}
         self.assertEqual(audit_notifier.classify(event), ("HIGH", "secrets lido em namespace sensivel"))
 
+    def test_reading_secrets_of_every_namespace_alerts(self) -> None:
+        for verb in ("list", "watch"):
+            event = {"verb": verb, "objectRef": {"resource": "secrets", "apiVersion": "v1"}}
+            self.assertEqual(
+                audit_notifier.classify(event), ("HIGH", "secrets lido em todos os namespaces")
+            )
+
+    def test_reading_a_secret_of_an_ordinary_namespace_stays_quiet(self) -> None:
+        event = {"verb": "get", "objectRef": {"resource": "secrets", "namespace": "apps", "name": "db"}}
+        self.assertIsNone(audit_notifier.classify(event))
+
+    def test_ways_into_the_cluster_alert_in_any_namespace(self) -> None:
+        cases = {
+            ("patch", "pods", "ephemeralcontainers"): "Container de debug injetado no pod",
+            ("create", "serviceaccounts", "token"): "Token de ServiceAccount emitido",
+            ("update", "certificatesigningrequests", "approval"): "CSR modificado",
+            ("create", "mutatingwebhookconfigurations", ""): "Webhook de admissao modificado",
+            ("delete", "validatingwebhookconfigurations", ""): "Webhook de admissao modificado",
+        }
+        for (verb, resource, subresource), description in cases.items():
+            with self.subTest(resource=resource):
+                event = {
+                    "verb": verb,
+                    "objectRef": {"resource": resource, "subresource": subresource, "namespace": "apps"},
+                }
+                self.assertEqual(audit_notifier.classify(event), ("HIGH", description))
+
+    def test_sensitive_namespaces_come_from_the_environment(self) -> None:
+        def load(value: str) -> set[str]:
+            with patch.dict("os.environ", {"SENSITIVE_NAMESPACES": value}):
+                module = importlib.util.module_from_spec(SPEC)
+                SPEC.loader.exec_module(module)
+            return module.SENSITIVE_NAMESPACES
+
+        self.assertEqual(load(" payments , vault,"), {"payments", "vault"})
+        self.assertEqual(load(""), {"kube-system", "monitoring", "argocd", "databases"})
+
     def test_process_event_sends_once(self) -> None:
         event = {
             "stage": "RequestReceived",

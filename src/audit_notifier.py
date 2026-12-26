@@ -44,10 +44,24 @@ SENSITIVE_WRITE_RESOURCES = {
     "serviceaccounts": ("MEDIUM", "ServiceAccount modificado"),
     "networkpolicies": ("MEDIUM", "NetworkPolicy modificada"),
     "nodes": ("HIGH", "Node modificado diretamente"),
+    # Approving a CSR mints a client certificate; admission webhooks see and rewrite every request.
+    "certificatesigningrequests": ("HIGH", "CSR modificado"),
+    "mutatingwebhookconfigurations": ("HIGH", "Webhook de admissao modificado"),
+    "validatingwebhookconfigurations": ("HIGH", "Webhook de admissao modificado"),
+}
+
+# Looked up before the resource alone: the write is not on the object, it is a way in.
+SENSITIVE_WRITE_SUBRESOURCES = {
+    "pods/ephemeralcontainers": ("HIGH", "Container de debug injetado no pod"),
+    "serviceaccounts/token": ("HIGH", "Token de ServiceAccount emitido"),
 }
 
 SENSITIVE_READ_RESOURCES = {"secrets", "configmaps"}
-SENSITIVE_NAMESPACES = {"kube-system", "monitoring", "argocd", "databases"}
+SENSITIVE_NAMESPACES = {
+    name.strip()
+    for name in (os.environ.get("SENSITIVE_NAMESPACES") or "kube-system,monitoring,argocd,databases").split(",")
+    if name.strip()
+}
 # watch streams every change, values included: as much a read as get/list
 READ_VERBS = {"get", "list", "watch"}
 WRITE_VERBS = {"create", "update", "patch", "delete", "deletecollection"}
@@ -115,21 +129,24 @@ def classify(event: dict) -> tuple[str, str] | None:
     resource = obj.get("resource", "")
     subresource = obj.get("subresource", "")
     namespace = obj.get("namespace", "")
+    resource_full = f"{resource}/{subresource}" if subresource else resource
 
     if subresource in INTERACTIVE_SUBRESOURCES:
         return INTERACTIVE_SUBRESOURCES[subresource]
 
+    if verb in WRITE_VERBS and resource_full in SENSITIVE_WRITE_SUBRESOURCES:
+        return SENSITIVE_WRITE_SUBRESOURCES[resource_full]
+
     if verb in WRITE_VERBS and resource in SENSITIVE_WRITE_RESOURCES:
         return SENSITIVE_WRITE_RESOURCES[resource]
 
-    if (
-        verb in READ_VERBS
-        and resource in SENSITIVE_READ_RESOURCES
-        and namespace in SENSITIVE_NAMESPACES
-    ):
-        return ("HIGH", f"{resource} lido em namespace sensivel")
+    if verb in READ_VERBS and resource in SENSITIVE_READ_RESOURCES:
+        if not namespace:
+            # `kubectl get secrets -A`: no namespace in the event, and every sensitive one was read
+            return ("HIGH", f"{resource} lido em todos os namespaces")
+        if namespace in SENSITIVE_NAMESPACES:
+            return ("HIGH", f"{resource} lido em namespace sensivel")
 
-    resource_full = f"{resource}/{subresource}" if subresource else resource
     if verb in WRITE_VERBS and namespace in SENSITIVE_NAMESPACES and resource_full not in NOISY_RESOURCES:
         return ("MEDIUM", f"Escrita em namespace sensivel: {resource_full}")
 
