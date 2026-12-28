@@ -180,8 +180,8 @@ Namespace: apps
 Recurso: api-7d9f8c6b5-x2k4m
 IP origem: 10.0.4.18
 Quando: 12/11 12:04:31 UTC
-Grafana: https://grafana.antonio-code.duckdns.org
-ArgoCD: https://argocd.antonio-code.duckdns.org
+Grafana: https://grafana.example.com
+ArgoCD: https://argocd.example.com
 ```
 
 Namespace `cluster-wide` and resource `-` are the fallbacks when the event has no namespace or no object name. `IP origem` becomes `desconhecido` when `sourceIPs` is empty. Messages are sent with `disable_web_page_preview` and no `parse_mode` — plain text, so no Markdown escaping to get wrong.
@@ -194,8 +194,8 @@ All configuration is environment variables, read once at import time.
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | empty | Bot token; without it, alerts are logged as `Telegram env missing; notification skipped` |
 | `TELEGRAM_CHAT_ID` | empty | Target chat/channel id |
-| `GRAFANA_URL` | `https://grafana.antonio-code.duckdns.org` | Link printed in every alert |
-| `ARGOCD_URL` | `https://argocd.antonio-code.duckdns.org` | Link printed in every alert |
+| `GRAFANA_URL` | empty | Grafana link printed in every alert; empty leaves the line out |
+| `ARGOCD_URL` | empty | ArgoCD link printed in every alert; empty leaves the line out |
 | `SENSITIVE_NAMESPACES` | `kube-system,monitoring,argocd,databases` | Comma-separated namespaces where reads of Secrets/ConfigMaps and any write alert |
 | `DEDUP_TTL_SECONDS` | `120` | How long a repeated event stays suppressed |
 | `MAX_BODY_BYTES` | `10485760` | Largest `POST /audit` body accepted (10 MiB); above it the service answers `413` |
