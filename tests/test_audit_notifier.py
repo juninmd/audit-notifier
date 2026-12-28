@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -260,12 +261,50 @@ class AuditNotifierTests(unittest.TestCase):
 
     def test_batch_message_stays_within_telegram_limit(self) -> None:
         events = [self._exec("api", user=f"user-{i}-" + "y" * 100) for i in range(150)]
-        with patch.object(audit_notifier, "send_telegram", return_value=True) as send:
+        with (
+            patch.object(audit_notifier, "ARGOCD_URL", "https://argocd.example.com"),
+            patch.object(audit_notifier, "send_telegram", return_value=True) as send,
+        ):
             self.assertEqual(audit_notifier.process_batch(events), 150)
         text = send.call_args.args[0]
         self.assertLessEqual(len(text), audit_notifier.TELEGRAM_MAX_CHARS)
         self.assertIn("grupos omitidos", text)
-        self.assertTrue(text.endswith(audit_notifier.ARGOCD_URL))
+        self.assertTrue(text.endswith("\nArgoCD: https://argocd.example.com"))
+
+    def test_links_appear_only_when_configured(self) -> None:
+        cases = [
+            ("", "", []),
+            ("https://grafana.example.com", "", ["Grafana: https://grafana.example.com"]),
+            ("", "https://argocd.example.com", ["ArgoCD: https://argocd.example.com"]),
+            (
+                "https://grafana.example.com",
+                "https://argocd.example.com",
+                ["Grafana: https://grafana.example.com", "ArgoCD: https://argocd.example.com"],
+            ),
+        ]
+        for grafana, argocd, expected in cases:
+            for events in ([self._exec("api")], [self._exec("api"), self._exec("worker")]):
+                with (
+                    self.subTest(grafana=grafana, argocd=argocd, events=len(events)),
+                    patch.object(audit_notifier, "GRAFANA_URL", grafana),
+                    patch.object(audit_notifier, "ARGOCD_URL", argocd),
+                    patch.object(audit_notifier, "send_telegram", return_value=True) as send,
+                ):
+                    audit_notifier._dedup.clear()
+                    audit_notifier.process_batch(events)
+                    text = send.call_args.args[0]
+                    links = [line for line in text.splitlines() if line.startswith(("Grafana:", "ArgoCD:"))]
+                    self.assertEqual(links, expected)
+                    self.assertEqual(text, text.rstrip())
+
+    def test_link_defaults_are_empty(self) -> None:
+        spec = importlib.util.spec_from_file_location("audit_notifier_defaults", audit_notifier.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ):
+            os.environ.pop("GRAFANA_URL", None)
+            os.environ.pop("ARGOCD_URL", None)
+            spec.loader.exec_module(fresh)
+        self.assertEqual((fresh.GRAFANA_URL, fresh.ARGOCD_URL), ("", ""))
 
     def test_grouped_summary_caps_names_per_group(self) -> None:
         events = [self._exec(f"pod-{i}") for i in range(12)]

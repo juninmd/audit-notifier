@@ -18,8 +18,8 @@ LOG = logging.getLogger(__name__)
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
-GRAFANA_URL = os.environ.get("GRAFANA_URL", "https://grafana.antonio-code.duckdns.org")
-ARGOCD_URL = os.environ.get("ARGOCD_URL", "https://argocd.antonio-code.duckdns.org")
+GRAFANA_URL = os.environ.get("GRAFANA_URL", "").strip()
+ARGOCD_URL = os.environ.get("ARGOCD_URL", "").strip()
 DEDUP_TTL = int(os.environ.get("DEDUP_TTL_SECONDS", "120"))
 # The apiserver batches events (400 by default); 10 MiB is far above that and stops memory abuse.
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(10 * 1024 * 1024)))
@@ -223,6 +223,11 @@ def _release_claim(key: str, claimed_at: float) -> None:
             del _dedup[key]
 
 
+def _links() -> str:
+    # Each link goes out only when its variable is set, so nobody is sent to someone else's cluster.
+    return "".join(f"\n{label}: {url}" for label, url in (("Grafana", GRAFANA_URL), ("ArgoCD", ARGOCD_URL)) if url)
+
+
 def _render_single(alert: dict) -> str:
     return (
         f"[{alert['severity']}] KUBERNETES AUDIT ALERT\n"
@@ -232,9 +237,8 @@ def _render_single(alert: dict) -> str:
         f"Namespace: {alert['namespace'] or 'cluster-wide'}\n"
         f"Recurso: {alert['name'] or '-'}\n"
         f"IP origem: {alert['source_ip']}\n"
-        f"Quando: {fmt_ts(alert['timestamp'])}\n"
-        f"Grafana: {GRAFANA_URL}\n"
-        f"ArgoCD: {ARGOCD_URL}"
+        f"Quando: {fmt_ts(alert['timestamp'])}"
+        f"{_links()}"
     )
 
 
@@ -253,7 +257,7 @@ def _render_group(alerts: list[dict]) -> str:
         f"[{top}] KUBERNETES AUDIT ALERT - {len(alerts)} eventos agrupados\n"
         f"Resumo: {summary}\n"
     )
-    footer = f"\nGrafana: {GRAFANA_URL}\nArgoCD: {ARGOCD_URL}"
+    footer = _links()
 
     groups: dict[tuple[str, ...], list[str]] = {}
     for alert in alerts:
